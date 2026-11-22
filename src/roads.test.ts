@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { frontage, growRoad, makeTerrain, maxGrade, mulberry32, roadFromPoints, sampleHeightfield, seedFrom, SHOULDER_K, type TerrainOptions } from "./index.js";
+
+const ROAD = { length: 1200, halfWidth: 4, controlSpacing: 40, maxTurn: 0.35, maxGrade: 0.08, hilliness: 30 };
+const TERRAIN: TerrainOptions = {
+  amplitude: 18,
+  noise: { wavelength: 160, octaves: 4, gain: 0.5, lacunarity: 2 },
+  maxSlope: (35 * Math.PI) / 180,
+  minShoulder: 6,
+  verge: 1.5,
+};
+
+describe("@khr3/roads seeds", () => {
+  it("is deterministic per seed and differs across seeds", () => {
+    const a = mulberry32(seedFrom("rust-island-7")), b = mulberry32(seedFrom("rust-island-7"));
+    for (let i = 0; i < 100; i++) assert.equal(a(), b());
+    const r1 = growRoad(1, ROAD), r2 = growRoad(1, ROAD), r3 = growRoad(2, ROAD);
+    assert.deepEqual(r1.samples.at(-1)!.pos, r2.samples.at(-1)!.pos);
+    assert.notDeepEqual(r1.samples.at(-1)!.pos, r3.samples.at(-1)!.pos);
+  });
+});
+
+describe("@khr3/roads spline", () => {
+  it("passes through its control points and samples evenly", () => {
+    const r = roadFromPoints([[0, 0, 0], [0, 0, 50], [30, 2, 90]], 3, 1);
+    const end = r.samples.at(-1)!.pos;
+    assert.ok(Math.hypot(end[0] - 30, end[2] - 90) < 1.01, `end ${end}`);
+    for (let i = 1; i < r.samples.length; i++) assert.ok(Math.abs(r.samples[i].s - r.samples[i - 1].s - 1) < 1e-9);
+  });
+
+  it("keeps a grown road under its grade limit, with unit horizontal frames", () => {
+    const r = growRoad(42, ROAD);
+    assert.ok(r.length > ROAD.length * 0.9, `length ${r.length}`);
+    assert.ok(maxGrade(r) <= ROAD.maxGrade * 1.25, `grade ${maxGrade(r)}`);
+    for (const p of r.samples) {
+      assert.ok(Math.abs(Math.hypot(p.tangent[0], p.tangent[2]) - 1) < 1e-9);
+      assert.ok(Math.abs(p.tangent[0] * p.left[0] + p.tangent[2] * p.left[2]) < 1e-9);
+    }
+  });
+});
+
+describe("@khr3/roads terrain meets the road", () => {
+  const road = growRoad(7, ROAD);
+  const t = makeTerrain(7, road, TERRAIN);
+
+  it("is exactly road height across the carriageway and up to the very edge", () => {
+    for (const p of road.samples.filter((_, i) => i % 25 === 0)) {
+      for (const k of [0, 0.5, 1, 0.9999]) {
+        const off = k * (road.halfWidth + TERRAIN.verge);
+        const x = p.pos[0] + p.left[0] * off, z = p.pos[2] + p.left[2] * off;
+        const n = t.nearest(x, z)!;
+        assert.equal(t.height(x, z), n.height, `s=${p.s} k=${k}`);
+        assert.ok(Math.abs(n.height - p.pos[1]) < 0.05);
+      }
+    }
+  });
+
+  it("eases into wild land far from the road", () => {
+    const maxShoulder = Math.max(TERRAIN.minShoulder, (SHOULDER_K * 2 * TERRAIN.amplitude) / Math.tan(TERRAIN.maxSlope));
+    const beyond = road.halfWidth + TERRAIN.verge + maxShoulder + 1;
+    let checked = 0;
+    for (let gx = -300; gx <= 300; gx += 7) for (let gz = 0; gz <= 1200; gz += 7) {
+      const n = t.nearest(gx, gz);
+      if (n && n.distance < beyond) continue;
+      assert.equal(t.height(gx, gz), t.wild(gx, gz));
+      checked++;
+    }
+    assert.ok(checked > 1000, `checked ${checked}`);
+  });
+
+  it("keeps every shoulder walkable (no slope steeper than maxSlope + wild-land noise)", () => {
+    const tan = Math.tan(TERRAIN.maxSlope);
+    let worst = 0;
+    for (const p of road.samples.filter((_, i) => i % 10 === 0)) {
+      for (const side of [1, -1]) {
+        let prev = t.height(p.pos[0], p.pos[2]);
+        for (let d = 0.5; d < 60; d += 0.5) {
+          const x = p.pos[0] + side * p.left[0] * d, z = p.pos[2] + side * p.left[2] * d;
+          const h = t.height(x, z);
+          worst = Math.max(worst, Math.abs(h - prev) / 0.5);
+          prev = h;
+        }
+      }
+    }
+    assert.ok(worst <= tan * 1.15, `steepest ${(Math.atan(worst) * 180 / Math.PI).toFixed(1)} deg`);
+  });
+
+  it("samples a Rapier-ready heightfield", () => {
+    const hf = sampleHeightfield(t, [-50, 0, -50], 100, 32);
+    assert.equal(hf.length, 33 * 33);
+    assert.ok(hf.every(Number.isFinite));
+  });
+});
+
+describe("@khr3/roads frontage", () => {
+  it("places lots beyond the edge, facing the road, on both sides", () => {
+    const road = growRoad(9, ROAD);
+    const t = makeTerrain(9, road, TERRAIN);
+    const lots = frontage(road, { spacing: 12, setback: 1 });
+    assert.ok(lots.length > 150);
+    for (const l of lots) {
+      const n = t.nearest(l.front[0], l.front[2])!;
+      assert.ok(n.distance >= road.halfWidth + 1 - 0.05, `lot at s=${l.s} sits on the road`);
+      const toRoad = road.at(l.s).pos;
+      const dx = toRoad[0] - l.front[0], dz = toRoad[2] - l.front[2];
+      assert.ok(dx * l.facing[0] + dz * l.facing[2] > 0, "faces the road");
+    }
+  });
+});

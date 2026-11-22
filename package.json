@@ -1,0 +1,51 @@
+{
+  "name": "@khr3/roads",
+  "version": "0.1.0",
+  "description": "Seeded spline-first roads and playable terrain that meets the road edge exactly, for khr3 worlds. Zero dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "keywords": [
+    "khr3",
+    "roads",
+    "spline",
+    "terrain",
+    "procedural",
+    "heightfield",
+    "seed",
+    "r3f",
+    "gamedev"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pinkAphant/khr3-roads.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "rm -rf dist && tsc && rm -f dist/*.test.*",
+    "test": "rm -rf dist && tsc && node --test dist/*.test.js && rm -f dist/*.test.*",
+    "prepack": "npm run build",
+    "pack:dry": "npm pack --dry-run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
