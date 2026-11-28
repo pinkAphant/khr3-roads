@@ -87,11 +87,65 @@ export function makeTerrain(seed: number, road: Road, o: TerrainOptions): Terrai
   return { road, height, wild, nearest };
 }
 
-/** Row-major heightfield (`(n + 1) x (n + 1)` vertices) for Rapier `HeightfieldCollider` and a terrain mesh. */
-export function sampleHeightfield(t: Terrain, origin: V3, size: number, n: number): Float32Array {
-  const out = new Float32Array((n + 1) * (n + 1));
-  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
-    out[i * (n + 1) + j] = t.height(origin[0] + (j / n) * size, origin[2] + (i / n) * size);
+/**
+ * Row-major heightfield (`(n + 1) * (n + 1)` vertices: `out[i * (n + 1) + j]` where `i` steps along +Z and `j` steps along +X)
+ * matching Three.js `PlaneGeometry` vertex order.
+ * For Rapier `ColliderDesc.heightfield` (column-major), use `sampleRapierHeightfield`, `transposeHeightfield`,
+ * or pass `layout="row-major"` to `<KhrHeightfield>` / `<KolmoTerrain>`.
+ */
+export function sampleHeightfield(t: Terrain, origin: V3, size: number, n: number, out?: Float32Array): Float32Array {
+  if (!Number.isInteger(n) || n < 1) throw new RangeError("sampleHeightfield: n must be an integer >= 1");
+  if (!(size > 0)) throw new RangeError("sampleHeightfield: size must be > 0");
+  const total = (n + 1) * (n + 1);
+  const dst = out && out.length === total ? out : new Float32Array(total);
+  for (let i = 0; i <= n; i++) {
+    const z = origin[2] + (i / n) * size;
+    const rowBase = i * (n + 1);
+    for (let j = 0; j <= n; j++) {
+      dst[rowBase + j] = t.height(origin[0] + (j / n) * size, z);
+    }
   }
-  return out;
+  return dst;
+}
+
+/**
+ * Column-major heightfield (`(n + 1) * (n + 1)` vertices: `out[j * (n + 1) + i]` where `j` steps along +X and `i` steps along +Z)
+ * ready for Rapier WASM `ColliderDesc.heightfield(n, n, heights, { x: size, y: 1, z: size })`,
+ * `@khr3/core` `<KhrHeightfield>`, and `@pinkaphant/kolmo` `<Terrain>`.
+ */
+export function sampleRapierHeightfield(t: Terrain, origin: V3, size: number, n: number, out?: Float32Array): Float32Array {
+  if (!Number.isInteger(n) || n < 1) throw new RangeError("sampleRapierHeightfield: n must be an integer >= 1");
+  if (!(size > 0)) throw new RangeError("sampleRapierHeightfield: size must be > 0");
+  const strideZ = n + 1;
+  const total = strideZ * strideZ;
+  const dst = out && out.length === total ? out : new Float32Array(total);
+  for (let j = 0; j <= n; j++) {
+    const x = origin[0] + (j / n) * size;
+    const colBase = j * strideZ;
+    for (let i = 0; i <= n; i++) {
+      dst[colBase + i] = t.height(x, origin[2] + (i / n) * size);
+    }
+  }
+  return dst;
+}
+
+/**
+ * Transposes an `(n + 1) * (n + 1)` square height grid in O(N^2) between row-major (`sampleHeightfield`)
+ * and Rapier column-major (`sampleRapierHeightfield`).
+ */
+export function transposeHeightfield(grid: ArrayLike<number>, n: number, out?: Float32Array): Float32Array {
+  if (!Number.isInteger(n) || n < 1) throw new RangeError("transposeHeightfield: n must be an integer >= 1");
+  const stride = n + 1;
+  const expected = stride * stride;
+  if (grid.length !== expected) {
+    throw new RangeError(`transposeHeightfield: expected (${n} + 1)^2 = ${expected} samples, got ${grid.length}`);
+  }
+  const dst = out && out.length === expected ? out : new Float32Array(expected);
+  for (let i = 0; i <= n; i++) {
+    const rowBase = i * stride;
+    for (let j = 0; j <= n; j++) {
+      dst[j * stride + i] = grid[rowBase + j];
+    }
+  }
+  return dst;
 }

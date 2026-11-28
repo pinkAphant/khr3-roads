@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { frontage, growRoad, makeTerrain, maxGrade, mulberry32, roadFromPoints, sampleHeightfield, seedFrom, SHOULDER_K, type TerrainOptions } from "./index.js";
+import {
+  frontage,
+  growRoad,
+  makeTerrain,
+  maxGrade,
+  mulberry32,
+  roadFromPoints,
+  sampleHeightfield,
+  sampleRapierHeightfield,
+  seedFrom,
+  SHOULDER_K,
+  transposeHeightfield,
+  type TerrainOptions,
+} from "./index.js";
 
 const ROAD = { length: 1200, halfWidth: 4, controlSpacing: 40, maxTurn: 0.35, maxGrade: 0.08, hilliness: 30 };
 const TERRAIN: TerrainOptions = {
@@ -86,10 +99,30 @@ describe("@khr3/roads terrain meets the road", () => {
     assert.ok(worst <= tan * 1.15, `steepest ${(Math.atan(worst) * 180 / Math.PI).toFixed(1)} deg`);
   });
 
-  it("samples a Rapier-ready heightfield", () => {
-    const hf = sampleHeightfield(t, [-50, 0, -50], 100, 32);
-    assert.equal(hf.length, 33 * 33);
-    assert.ok(hf.every(Number.isFinite));
+  it("samples row-major mesh heightfields and Rapier column-major heightfields with exact transpose parity", () => {
+    const n = 32;
+    const origin: [number, number, number] = [-50, 0, -50];
+    const size = 100;
+    const rowMajor = sampleHeightfield(t, origin, size, n);
+    const colMajor = sampleRapierHeightfield(t, origin, size, n);
+    assert.equal(rowMajor.length, (n + 1) * (n + 1));
+    assert.equal(colMajor.length, (n + 1) * (n + 1));
+    assert.ok(rowMajor.every(Number.isFinite));
+
+    // Asymmetric coordinate check: rowMajor[i*(n+1)+j] === t.height(x_j, z_i) === colMajor[j*(n+1)+i]
+    for (let i = 0; i <= n; i += 5) {
+      for (let j = 0; j <= n; j += 7) {
+        const x = origin[0] + (j / n) * size;
+        const z = origin[2] + (i / n) * size;
+        const h = t.height(x, z);
+        assert.ok(Math.abs(rowMajor[i * (n + 1) + j] - h) < 1e-6);
+        assert.ok(Math.abs(colMajor[j * (n + 1) + i] - h) < 1e-6);
+      }
+    }
+
+    const transposed = transposeHeightfield(rowMajor, n);
+    assert.deepEqual(transposed, colMajor);
+    assert.deepEqual(transposeHeightfield(colMajor, n), rowMajor);
   });
 });
 
