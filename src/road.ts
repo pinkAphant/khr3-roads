@@ -19,10 +19,12 @@ export interface RoadSample {
 export interface Road {
   readonly halfWidth: number;
   readonly length: number;
-  /** Dense samples every `step` metres (centripetal Catmull-Rom through the control points). */
+  /** True when the first and last control points coincide. */
+  readonly closed: boolean;
+  /** Dense samples every `step` metres plus an exact terminal sample. */
   readonly samples: readonly RoadSample[];
   readonly step: number;
-  /** Interpolated frame at arc length `s` (clamped to the road). */
+  /** Interpolated frame at arc length `s` (clamped when open, periodic when closed). */
   at(s: number): RoadSample;
 }
 
@@ -43,9 +45,21 @@ function catmull(p0: V3, p1: V3, p2: V3, p3: V3, t: number): V3 {
 /** Build a road through control points. */
 export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 1): Road {
   if (points.length < 2) throw new RangeError("road: need at least 2 control points");
-  if (!(halfWidth > 0) || !(step > 0)) throw new RangeError("road: halfWidth and step must be > 0");
+  if (!(halfWidth > 0) || !(step > 0) || !Number.isFinite(halfWidth) || !Number.isFinite(step)) {
+    throw new RangeError("road: halfWidth and step must be finite and > 0");
+  }
+  if (points.some((p) => p.length !== 3 || !p.every(Number.isFinite))) {
+    throw new RangeError("road: every control point must contain finite x, y, z");
+  }
   const n = points.length;
+  const closed = n > 2 && Math.hypot(
+    points[0][0] - points[n - 1][0],
+    points[0][1] - points[n - 1][1],
+    points[0][2] - points[n - 1][2],
+  ) < 1e-9;
+  const periodicCount = closed ? n - 1 : n;
   const ext = (i: number): V3 => {
+    if (closed) return points[((i % periodicCount) + periodicCount) % periodicCount];
     if (i < 0) return [2 * points[0][0] - points[1][0], 2 * points[0][1] - points[1][1], 2 * points[0][2] - points[1][2]];
     if (i >= n) return [2 * points[n - 1][0] - points[n - 2][0], 2 * points[n - 1][1] - points[n - 2][1], 2 * points[n - 1][2] - points[n - 2][2]];
     return points[i];
@@ -57,28 +71,63 @@ export function roadFromPoints(points: readonly V3[], halfWidth: number, step = 
     for (let j = 0; j < k; j++) dense.push(catmull(ext(i - 1), ext(i), ext(i + 1), ext(i + 2), j / k));
   }
   dense.push(points[n - 1]);
-  // Resample by arc length so samples are evenly spaced.
+
   const cum = [0];
-  for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][2] - dense[i - 1][2]));
+  for (let i = 1; i < dense.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][2] - dense[i - 1][2]));
+  }
   const length = cum[cum.length - 1];
-  const samples: RoadSample[] = [];
-  let j = 0;
-  for (let s = 0; s <= length + 1e-9; s += step) {
-    while (j < cum.length - 2 && cum[j + 1] < s) j++;
-    const w = (s - cum[j]) / Math.max(1e-9, cum[j + 1] - cum[j]);
-    const a = dense[j], b = dense[j + 1];
+  if (!(length > 0)) throw new RangeError("road: control points must span a non-zero length");
+  const sampleDense = (s: number): RoadSample => {
+    let lo = 0;
+    let hi = cum.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] <= s) lo = mid;
+      else hi = mid;
+    }
+    const w = (s - cum[lo]) / Math.max(1e-9, cum[hi] - cum[lo]);
+    const a = dense[lo], b = dense[hi];
     const pos: V3 = [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w];
     const tx = b[0] - a[0], tz = b[2] - a[2], tl = Math.hypot(tx, tz) || 1;
-    samples.push({ s, pos, tangent: [tx / tl, 0, tz / tl], left: [tz / tl, 0, -tx / tl] });
-  }
-  const at = (s: number): RoadSample => {
-    const c = Math.min(Math.max(s, 0), samples[samples.length - 1].s);
-    const i = Math.min(samples.length - 2, Math.floor(c / step));
-    const a = samples[i], b = samples[i + 1] ?? a, w = (c - a.s) / step;
-    const pos: V3 = [a.pos[0] + (b.pos[0] - a.pos[0]) * w, a.pos[1] + (b.pos[1] - a.pos[1]) * w, a.pos[2] + (b.pos[2] - a.pos[2]) * w];
-    return { s: c, pos, tangent: a.tangent, left: a.left };
+    return { s, pos, tangent: [tx / tl, 0, tz / tl], left: [tz / tl, 0, -tx / tl] };
   };
-  return { halfWidth, length, samples, step, at };
+
+  const samples: RoadSample[] = [];
+  for (let s = 0; s < length; s += step) samples.push(sampleDense(s));
+  samples.push(sampleDense(length));
+  if (closed) {
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    last.tangent = [...first.tangent];
+    last.left = [...first.left];
+  }
+
+  const at = (s: number): RoadSample => {
+    if (!Number.isFinite(s)) throw new RangeError("road: s must be finite");
+    if (closed && s === length) return samples[samples.length - 1];
+    const c = closed ? ((s % length) + length) % length : Math.min(Math.max(s, 0), length);
+    if (c === samples[samples.length - 1].s) return samples[samples.length - 1];
+    let lo = 0;
+    let hi = samples.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (samples[mid].s <= c) lo = mid;
+      else hi = mid;
+    }
+    const a = samples[lo], b = samples[hi];
+    const w = (c - a.s) / Math.max(1e-9, b.s - a.s);
+    const tx = a.tangent[0] + (b.tangent[0] - a.tangent[0]) * w;
+    const tz = a.tangent[2] + (b.tangent[2] - a.tangent[2]) * w;
+    const tl = Math.hypot(tx, tz) || 1;
+    const pos: V3 = [
+      a.pos[0] + (b.pos[0] - a.pos[0]) * w,
+      a.pos[1] + (b.pos[1] - a.pos[1]) * w,
+      a.pos[2] + (b.pos[2] - a.pos[2]) * w,
+    ];
+    return { s: c, pos, tangent: [tx / tl, 0, tz / tl], left: [tz / tl, 0, -tx / tl] };
+  };
+  return { halfWidth, length, closed, samples, step, at };
 }
 
 export interface GrowRoadOptions {
@@ -125,4 +174,17 @@ export function maxGrade(road: Road): number {
     g = Math.max(g, Math.abs(b.pos[1] - a.pos[1]) / Math.max(1e-9, b.s - a.s));
   }
   return g;
+}
+
+/** Vertical offset of the visible and collided carriageway above its graded roadbed. */
+export const ROAD_CARRIAGEWAY_Y_OFFSET = 0;
+
+/** Number of ribbon intervals, including a wrap interval for non-duplicated closed samples. */
+export function roadRibbonSegmentCount(
+  sampleCount: number,
+  closed: boolean,
+  hasDuplicateEndpoint: boolean,
+): number {
+  if (sampleCount < 2) return 0;
+  return closed && !hasDuplicateEndpoint ? sampleCount : sampleCount - 1;
 }

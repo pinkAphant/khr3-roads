@@ -39,7 +39,9 @@ describe("@khr3/roads spline", () => {
     const r = roadFromPoints([[0, 0, 0], [0, 0, 50], [30, 2, 90]], 3, 1);
     const end = r.samples.at(-1)!.pos;
     assert.ok(Math.hypot(end[0] - 30, end[2] - 90) < 1.01, `end ${end}`);
-    for (let i = 1; i < r.samples.length; i++) assert.ok(Math.abs(r.samples[i].s - r.samples[i - 1].s - 1) < 1e-9);
+    for (let i = 1; i < r.samples.length - 1; i++) assert.ok(Math.abs(r.samples[i].s - r.samples[i - 1].s - 1) < 1e-9);
+    const terminalStep = r.samples.at(-1)!.s - r.samples.at(-2)!.s;
+    assert.ok(terminalStep > 0 && terminalStep <= 1);
   });
 
   it("keeps a grown road under its grade limit, with unit horizontal frames", () => {
@@ -139,5 +141,39 @@ describe("@khr3/roads frontage", () => {
       const dx = toRoad[0] - l.front[0], dz = toRoad[2] - l.front[2];
       assert.ok(dx * l.facing[0] + dz * l.facing[2] > 0, "faces the road");
     }
+  });
+});
+
+describe("@khr3/roads exact endpoints and periodic closure", () => {
+  it("keeps the terminal partial segment and exact open endpoint", () => {
+    const road = roadFromPoints([[0, 0, 0], [0, 0, 1.3]], 2, 0.5);
+    assert.equal(road.closed, false);
+    assert.equal(road.samples.at(-1)!.s, road.length);
+    assert.equal(road.at(road.length).s, road.length);
+    assert.deepEqual(road.at(road.length).pos, [0, 0, 1.3]);
+    const mid = road.at(0.8);
+    assert.ok(Math.abs(mid.pos[2] - 0.8) < 1e-9);
+    assert.ok(Math.abs(Math.hypot(...mid.tangent) - 1) < 1e-12);
+  });
+
+  it("closes position and tangent periodically without duplicating the first control point manually", () => {
+    const road = roadFromPoints(
+      [[0, 0, 0], [10, 0, 0], [10, 0, 10], [0, 0, 10], [0, 0, 0]],
+      2,
+      0.7,
+    );
+    assert.equal(road.closed, true);
+    assert.equal(road.samples.at(-1)!.s, road.length);
+    const start = road.at(0);
+    const end = road.at(road.length);
+    assert.deepEqual(start.pos, end.pos);
+    assert.deepEqual(start.tangent, end.tangent);
+    assert.deepEqual(start.left, end.left);
+
+    const before = road.at(-0.25);
+    const after = road.at(road.length - 0.25);
+    assert.deepEqual(before.pos, after.pos);
+    assert.deepEqual(before.tangent, after.tangent);
+    assert.ok(Math.abs(Math.hypot(...road.at(road.length * 0.37).tangent) - 1) < 1e-12);
   });
 });
