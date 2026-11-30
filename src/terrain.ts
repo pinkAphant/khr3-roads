@@ -3,13 +3,13 @@
  * a shoulder that eases to the wild land no steeper than `maxSlope`, and seeded noise everywhere else.
  */
 import { childSeed, fbm2, type FbmOptions } from "./random.js";
-import type { Road, V3 } from "./road.js";
+import { maxGrade, type Road, type V3 } from "./road.js";
 
 export interface TerrainOptions {
   /** Wild-land height amplitude (metres). */
   amplitude: number;
   noise: FbmOptions;
-  /** Steepest slope a player can walk, in radians (shoulder never exceeds it). */
+  /** Total terrain gradient limit in radians outside the carriageway (road grade is separate). */
   maxSlope: number;
   /** Minimum shoulder width (metres) beyond the road edge. */
   minShoulder: number;
@@ -35,15 +35,35 @@ export interface Terrain {
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
-/** Smoothstep peaks at 1.5x the mean slope; 1.6 keeps the peak under `maxSlope` with margin. */
-export const SHOULDER_K = 1.6;
+/** Smoothstep peaks at 1.5x the mean slope; the gradient budget supplies the remaining slope. */
+export const SHOULDER_K = 1.5;
 
 /** Build terrain for a road. Shoulder width adapts per point so the blend stays walkable. */
 export function makeTerrain(seed: number, road: Road, o: TerrainOptions): Terrain {
   if (!(o.maxSlope > 0 && o.maxSlope < Math.PI / 2)) throw new RangeError("terrain: maxSlope must be in (0, pi/2)");
   const landSeed = childSeed(seed, "terrain");
-  const wild = (x: number, z: number) => o.amplitude * fbm2(landSeed, x, z, o.noise);
-  const reach = road.halfWidth + o.verge + o.minShoulder + (SHOULDER_K * 2 * o.amplitude + 1) / Math.tan(o.maxSlope);
+  const tanMaxSlope = Math.tan(o.maxSlope);
+  const roadGrade = maxGrade(road);
+  // valueNoise2's fade derivative is bounded by 9.375. With the outer *2 scale,
+  // each octave's axis derivative is bounded by 75 * amplitude / wavelength.
+  let octaveAmplitude = 1;
+  let octaveFrequency = 1 / o.noise.wavelength;
+  let normalization = 0;
+  let derivativeBound = 0;
+  for (let i = 0; i < o.noise.octaves; i++) {
+    normalization += octaveAmplitude;
+    derivativeBound += octaveAmplitude * octaveFrequency;
+    octaveAmplitude *= o.noise.gain;
+    octaveFrequency *= o.noise.lacunarity;
+  }
+  const wildGradientBound = (75 * derivativeBound) / normalization;
+  const amplitude = Math.min(o.amplitude, (0.8 * tanMaxSlope) / wildGradientBound);
+  const wild = (x: number, z: number) => amplitude * fbm2(landSeed, x, z, o.noise);
+  let maxHeightDelta = 2 * amplitude;
+  for (const sample of road.samples) {
+    maxHeightDelta = Math.max(maxHeightDelta, Math.abs(wild(sample.pos[0], sample.pos[2]) - sample.pos[1]));
+  }
+  const reach = road.halfWidth + o.verge + o.minShoulder + (SHOULDER_K * maxHeightDelta + 1) / (0.2 * tanMaxSlope);
   const cell = Math.max(8, reach);
   const grid = new Map<string, number[]>();
   const key = (cx: number, cz: number) => `${cx},${cz}`;
@@ -61,17 +81,41 @@ export function makeTerrain(seed: number, road: Road, o: TerrainOptions): Terrai
       }
     }
     if (best < 0) return null;
-    // Refine onto the segment on either side of the nearest sample.
-    let out: NearestOnRoad = { distance: Math.sqrt(bestD), height: road.samples[best].pos[1], s: road.samples[best].s };
+
+    const candidates: NearestOnRoad[] = [];
+    const offer = (candidate: NearestOnRoad) => {
+      if (candidates.length === 0) {
+        candidates.push(candidate);
+      } else if (candidate.distance < candidates[0].distance - 1e-9) {
+        candidates.splice(0, 0, candidate);
+        candidates.length = 2;
+      } else if (candidates.length === 1 || candidate.distance < candidates[1].distance) {
+        candidates[1] = candidate;
+      }
+    };
+    offer({ distance: Math.sqrt(bestD), height: road.samples[best].pos[1], s: road.samples[best].s });
     for (const j of [best - 1, best]) {
       const a = road.samples[j], b = road.samples[j + 1];
       if (!a || !b) continue;
       const ax = b.pos[0] - a.pos[0], az = b.pos[2] - a.pos[2], len2 = ax * ax + az * az || 1;
       const t = Math.max(0, Math.min(1, ((x - a.pos[0]) * ax + (z - a.pos[2]) * az) / len2));
-      const px = a.pos[0] + ax * t, pz = a.pos[2] + az * t, d = Math.hypot(x - px, z - pz);
-      if (d < out.distance) out = { distance: d, height: a.pos[1] + (b.pos[1] - a.pos[1]) * t, s: a.s + (b.s - a.s) * t };
+      const px = a.pos[0] + ax * t, pz = a.pos[2] + az * t;
+      offer({
+        distance: Math.hypot(x - px, z - pz),
+        height: a.pos[1] + (b.pos[1] - a.pos[1]) * t,
+        s: a.s + (b.s - a.s) * t,
+      });
     }
-    return out;
+    if (candidates.length === 0 || candidates[0].distance < 1e-9 || candidates.length === 1) {
+      return candidates[0] ?? null;
+    }
+    const [nearest, alternate] = candidates;
+    const transition = Math.min(1, Math.max(0, (alternate.distance - nearest.distance) / 12));
+    return {
+      distance: nearest.distance,
+      height: nearest.height + (alternate.height - nearest.height) * transition,
+      s: nearest.s,
+    };
   };
   const flat = road.halfWidth + o.verge;
   const height = (x: number, z: number): number => {
@@ -79,7 +123,13 @@ export function makeTerrain(seed: number, road: Road, o: TerrainOptions): Terrai
     const n = nearest(x, z);
     if (!n) return w;
     if (n.distance <= flat) return n.height;
-    const shoulder = Math.max(o.minShoulder, SHOULDER_K * Math.abs(w - n.height) / Math.tan(o.maxSlope));
+    const e = 0.25;
+    const wildSlope = Math.hypot(
+      (wild(x + e, z) - wild(x - e, z)) / (2 * e),
+      (wild(x, z + e) - wild(x, z - e)) / (2 * e),
+    );
+    const slopeBudget = Math.max(tanMaxSlope * 0.01, tanMaxSlope - wildSlope - roadGrade);
+    const shoulder = Math.max(o.minShoulder, SHOULDER_K * Math.abs(w - n.height) / slopeBudget);
     const t = (n.distance - flat) / shoulder;
     if (t >= 1) return w;
     return n.height + (w - n.height) * smooth(t);

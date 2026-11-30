@@ -93,7 +93,8 @@ describe("@khr3/roads terrain meets the road", () => {
         for (let d = 0.5; d < 60; d += 0.5) {
           const x = p.pos[0] + side * p.left[0] * d, z = p.pos[2] + side * p.left[2] * d;
           const h = t.height(x, z);
-          worst = Math.max(worst, Math.abs(h - prev) / 0.5);
+          const gradient = Math.abs(h - prev) / 0.5;
+          if (gradient > worst) worst = gradient;
           prev = h;
         }
       }
@@ -175,5 +176,47 @@ describe("@khr3/roads exact endpoints and periodic closure", () => {
     assert.deepEqual(before.pos, after.pos);
     assert.deepEqual(before.tangent, after.tangent);
     assert.ok(Math.abs(Math.hypot(...road.at(road.length * 0.37).tangent) - 1) < 1e-12);
+  });
+});
+
+describe("@khr3/roads total surface gradient", () => {
+  const road = growRoad(7, ROAD);
+  const t = makeTerrain(7, road, TERRAIN);
+
+  it("stays at or below maxSlope in arbitrary two-dimensional shoulder neighborhoods", () => {
+    const tanMax = Math.tan(TERRAIN.maxSlope);
+    for (const p of road.samples.filter((_, i) => i % 20 === 0)) {
+      for (const [ox, oz] of [[-2, -1], [0, 0], [1.5, 2], [-1, 2.5]]) {
+        const x = p.pos[0] + ox, z = p.pos[2] + oz;
+        const e = 0.25;
+        const gx = (t.height(x + e, z) - t.height(x - e, z)) / (2 * e);
+        const gz = (t.height(x, z + e) - t.height(x, z - e)) / (2 * e);
+        const gradient = Math.hypot(gx, gz);
+        assert.ok(
+          gradient <= tanMax + 1e-6,
+          `gradient ${(Math.atan(gradient) * 180 / Math.PI).toFixed(3)}deg at ${x.toFixed(2)},${z.toFixed(2)}`,
+        );
+      }
+    }
+  });
+
+  it("handles unequal-height road intersections without a gradient escape", () => {
+    const cross = roadFromPoints([[0, 0, 0], [0, 2, 35], [30, 8, 70]], 3, 1);
+    const terrain = makeTerrain(7, cross, TERRAIN);
+    const tanMax = Math.tan(TERRAIN.maxSlope);
+    let worst = 0;
+    for (let x = -8; x <= 38; x += 2) {
+      for (let z = -8; z <= 78; z += 2) {
+        const e = 0.25;
+        const gradient = Math.hypot(
+          (terrain.height(x + e, z) - terrain.height(x - e, z)) / (2 * e),
+          (terrain.height(x, z + e) - terrain.height(x, z - e)) / (2 * e),
+        );
+        if (gradient > worst) {
+          worst = gradient;
+        }
+        assert.ok(gradient <= tanMax + 1e-6, `intersection gradient ${(Math.atan(gradient) * 180 / Math.PI).toFixed(3)}deg at ${x},${z}`);
+      }
+    }
   });
 });
