@@ -4,26 +4,28 @@
 
 ---
 
-## Import Paths
+## Import Paths ([`../src/index.ts`](../src/index.ts))
 
 ```ts
 import {
-  // Splines & roads
+  // Splines & roads (../src/road.ts)
   growRoad,
   roadFromPoints,
   maxGrade,
+  ROAD_CARRIAGEWAY_Y_OFFSET,
+  roadRibbonSegmentCount,
 
-  // Terrain & heightfields
+  // Terrain & heightfields (../src/terrain.ts)
   makeTerrain,
   sampleRapierHeightfield,
   sampleHeightfield,
   transposeHeightfield,
   SHOULDER_K,
 
-  // Frontage lots
+  // Frontage lots (../src/frontage.ts)
   frontage,
 
-  // Deterministic PRNG & noise
+  // Deterministic PRNG & noise (../src/random.ts)
   mulberry32,
   seedFrom,
   childSeed,
@@ -52,8 +54,10 @@ import {
 | Function | Signature | Description |
 | --- | --- | --- |
 | `growRoad` | `(seed: number, opts: GrowRoadOptions) => Road` | Grows a seeded centripetal Catmull-Rom road resampled by arc length with bounded horizontal curvature (`maxTurn`) and vertical grade (`maxGrade`). |
-| `roadFromPoints` | `(points: readonly V3[], halfWidth: number, step?: number) => Road` | Constructs an arc-length-resampled centripetal Catmull-Rom `Road` through authored 3D control points. |
-| `maxGrade` | `(road: Road) => number` | Computes the maximum $|\Delta y / \Delta s|$ grade across consecutive samples. |
+| `roadFromPoints` | `(points: readonly V3[], halfWidth: number, step?: number) => Road` | Constructs an arc-length-resampled centripetal Catmull-Rom `Road` through authored 3D control points. Automatically detects closed loops (`first ≈ last` with `>= 4` distinct points), sets `road.closed = true`, wraps end tangents periodically, and evaluates `road.at(s)` modulo `road.length`. |
+| `maxGrade` | `(road: Road) => number` | Computes the maximum $\|\Delta y / \Delta s\|$ grade across consecutive samples. |
+| `ROAD_CARRIAGEWAY_Y_OFFSET` | `0` | Canonical vertical offset of the visible and collided carriageway above its graded roadbed (`0 m`). |
+| `roadRibbonSegmentCount` | `(sampleCount: number, closed: boolean, hasDuplicateEndpoint: boolean) => number` | Returns the number of ribbon quad intervals, including the periodic wrap interval when `closed && !hasDuplicateEndpoint`. |
 | `makeTerrain` | `(seed: number, road: Road, opts: TerrainOptions) => Terrain` | Builds a continuous terrain surface whose height equals exact road height across `halfWidth + verge` and blends into fractal FBM wild land with shoulder slope bounded by `maxSlope`. |
 | `sampleRapierHeightfield` | `(t: Terrain, origin: V3, size: number, n: number, out?: Float32Array) => Float32Array` | Samples `(n + 1) * (n + 1)` elevations over `[origin[0], origin[0] + size] × [origin[2], origin[2] + size]` in **Rapier column-major** order (`out[xCol * (n + 1) + zRow]`). Pass directly to `@khr3/core` `<KhrHeightfield>`, `@pinkaphant/kolmo` `<Terrain>`, or `RAPIER.ColliderDesc.heightfield`. |
 | `sampleHeightfield` | `(t: Terrain, origin: V3, size: number, n: number, out?: Float32Array) => Float32Array` | Samples `(n + 1) * (n + 1)` elevations in **row-major** order (`out[zRow * (n + 1) + xCol]`), matching Three.js `PlaneGeometry` vertex order. |
