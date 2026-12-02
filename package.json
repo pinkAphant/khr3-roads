@@ -1,6 +1,6 @@
 {
   "name": "@khr3/roads",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Seeded spline-first roads and playable terrain that meets the road edge exactly, for khr3 worlds. Zero dependencies.",
   "license": "MIT",
   "type": "module",
