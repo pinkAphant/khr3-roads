@@ -126,6 +126,10 @@ describe("@khr3/roads terrain meets the road", () => {
     const transposed = transposeHeightfield(rowMajor, n);
     assert.deepEqual(transposed, colMajor);
     assert.deepEqual(transposeHeightfield(colMajor, n), rowMajor);
+
+    const aliased = Float32Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    transposeHeightfield(aliased, 2, aliased);
+    assert.deepEqual(aliased, Float32Array.from([1, 4, 7, 2, 5, 8, 3, 6, 9]));
   });
 });
 

@@ -190,11 +190,12 @@ export function transposeHeightfield(grid: ArrayLike<number>, n: number, out?: F
   if (grid.length !== expected) {
     throw new RangeError(`transposeHeightfield: expected (${n} + 1)^2 = ${expected} samples, got ${grid.length}`);
   }
+  const src = out === grid ? new Float32Array(grid) : grid;
   const dst = out && out.length === expected ? out : new Float32Array(expected);
   for (let i = 0; i <= n; i++) {
     const rowBase = i * stride;
     for (let j = 0; j <= n; j++) {
-      dst[j * stride + i] = grid[rowBase + j];
+      dst[j * stride + i] = src[rowBase + j];
     }
   }
   return dst;
